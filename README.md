@@ -287,57 +287,66 @@ process context. The process's cyclic `activate()` currently expects a
 
 ## Running the demo
 
-After activating the project environment, run:
+After activating the project environment, run the default demo:
 
 ```powershell
 python pysys.py
 ```
 
-The demo starts separate environment, system, and manager threads. The
-environment selects a random state from `0` through `10`. The system reads the
-environment and responds with the state at the opposite index in that list
-(`10 - EnvState`). The manager samples both values independently of their
-updates, so a recorded system state can reflect an earlier environment state.
-The offset between updates and sampling reduces, but does not eliminate, this
-possibility.
+The default demo is implemented in `Demos/demo.py`. It creates an environment
+and a configurable set of direct and inverted trackers. Environment and tracker
+sampling run concurrently, and the run history is written to a timestamped
+results folder.
 
-By default the demo runs automatically with:
+You can select a demo module explicitly by passing `Demo=`:
+
+```powershell
+python pysys.py Demo=Demos/demo.py
+```
+
+Demo modules can also be run directly:
+
+```powershell
+python Demos/demo.py
+```
+
+Each demo has a `main()` entry point and owns demo-specific parameters. Common
+CLI parameters can be mixed with module-specific parameters after `Demo=`:
+
+```powershell
+python pysys.py `
+  Demo=Demos/demo.py `
+  Duration=20 `
+  EnvFreq=0.1 `
+  SysFreq=0.2 `
+  DirectTrackers=1 `
+  InvertTrackers=1
+```
+
+Key demo settings include:
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
-| `EnvFreq` | `1.0` | Environment cycle interval in seconds |
-| `SysFreq` | `0.5` | System cycle interval in seconds |
-| `Duration` | `10.0` | Sampling duration in seconds |
-| `output_dir` | `Results` | Directory for demo output |
-| `plot_name` | `plot` | Plot subdirectory and filename prefix |
+| `EnvFreq` | `1.0` | Environment sampling interval in seconds |
+| `SysFreq` | `0.5` | System/tracker sampling interval in seconds |
+| `Duration` | `10.0` | Total run duration in seconds |
+| `EnvStatePattern` | `random` | Environment state pattern |
+| `StateVarMin` | `0` | Minimum state value |
+| `StateVarInt` | `1` | State interval; `0` enables continuous values |
+| `StateVarMax` | `10` | Maximum state value |
+| `DirectTrackers` | `1` | Number of direct trackers |
+| `InvertTrackers` | `1` | Number of inverted trackers |
+| `OffsetMin` | `0.0` | Minimum random sampling offset, relative to `SysFreq` |
+| `OffsetMax` | `1.0` | Maximum random sampling offset, relative to `SysFreq` |
+| `NoiseMin` | `0.0` | Minimum random sample noise |
+| `NoiseMax` | `0.1` | Maximum random sample noise |
+| `PlotFreq` | `0.0` | Plot refresh interval; `0` plots only at the end |
+| `output_dir` | `Results` | Directory for run results |
 
-Despite their names, `EnvFreq` and `SysFreq` are **intervals**, not rates in
-Hz. The manager samples at the shorter interval, including the first reading
-and the duration endpoint. With the defaults, the demo schedules 21 readings
-from zero through 10 seconds. The first reading is delayed by 20% of the
-sampling interval; the system's intended response delay is 10%. These delays
-do not synchronize the threads, and actual sampling times can vary.
-
-To enter different settings interactively, run:
-
-```powershell
-python pysys.py auto=False
-```
-
-Enter a value for each prompt or press Enter to use its default. This includes
-prompts for `auto`, `output_dir`, and `plot_name`. In the current implementation,
-other `key=value` command-line arguments and keyword arguments to `demo()` do
-not override those settings: automatic mode uses the defaults, while
-interactive mode takes values from the prompts.
-
-The demo prints its samples and histories, then writes `history.csv` to the
-output directory. The CSV contains `EnvState`, `SysState`, their archive
-timestamps, `StateMean`, and a rounded elapsed-time `ts` column. It overwrites
-the previous `history.csv` in that directory. The SVG plot is saved under a
-subdirectory named by `plot_name`, with a unique filename beginning with that
-name; with the defaults this is `Results\plot`. The plot opens in the default
-browser, and its path is printed. The output directory is relative to the
-current working directory unless an absolute path is entered.
+The demo can store private, local demo modules under `Demos/Private/`. That
+folder is excluded by `.gitignore`, so private demos remain available when the
+repository is used directly or even if this repository is forked, but they are
+not included in Git commits or normal repository synchronization.
 
 ## What This Can Be Used For
 

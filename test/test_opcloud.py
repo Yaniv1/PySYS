@@ -1036,8 +1036,9 @@ class ExportTests(unittest.TestCase):
         base = instruction_directory / "base.json"
         base.write_text(
             json.dumps({
-                "Project": "Example",
+                "Project": "__Template__",
                 "OpcloudModel": "model.html",
+                "Target": "project root",
                 "Specific_Instructions": {
                     "type": "file",
                     "path": "specific.md",
@@ -1049,11 +1050,26 @@ class ExportTests(unittest.TestCase):
             "Specific instruction",
             encoding="utf-8",
         )
+        project = Path(self.temp.name) / "FlightReservation"
+        (project / "Params").mkdir(parents=True)
+        (project / "Params" / "params.json").write_text(
+            json.dumps({"ProjectName": "FlightReservation"}),
+            encoding="utf-8",
+        )
+        actual_model = project / "Artifacts" / "Models" / "FlightReservation.html"
+        actual_model.parent.mkdir(parents=True)
+        actual_model.write_text("<html>model</html>", encoding="utf-8")
 
-        prompt = opcloud.resolve_instruction_prompt(base, Path(self.temp.name))
+        prompt = opcloud.resolve_instruction_prompt(
+            base,
+            project,
+            opm_model=actual_model,
+        )
 
-        self.assertIn("<html>model</html>", prompt)
         self.assertIn("Specific instruction", prompt)
+        self.assertIn("Project:\nFlightReservation", prompt)
+        self.assertIn("OpcloudModel:\nFlightReservation.html", prompt)
+        self.assertIn(f"Target:\n{project}", prompt)
 
     def test_agent_records_raw_request_and_response_and_writes_python(self):
         project = Path(self.temp.name) / "Project"

@@ -1,5 +1,9 @@
 __pycache__/
 .venv/
 *.csv
-results/
+Results/
 calls.cli
+Demos/Private/
+Projects/*
+!Projects/__Template__/
+!Projects/__Template__/**

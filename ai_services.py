@@ -79,6 +79,7 @@ def strip_base64_images(
 def resolve_instruction_prompt(
     base_json: str | Path,
     project_directory: str | Path | None = None,
+    opm_model: str | Path | None = None,
 ) -> str:
     base_path = Path(base_json).expanduser().resolve()
     if not base_path.is_file():
@@ -94,6 +95,19 @@ def resolve_instruction_prompt(
         if project_directory is not None
         else instruction_directory.parents[2]
     )
+    project_name = project_path.name
+    params_path = project_path / "Params" / "params.json"
+    if params_path.is_file():
+        with params_path.open("r", encoding="utf-8") as params_file:
+            project_params = json.load(params_file)
+        configured_name = project_params.get("ProjectName")
+        if isinstance(configured_name, str) and configured_name.strip():
+            project_name = configured_name.strip()
+
+    instructions["Project"] = project_name
+    instructions["Target"] = str(project_path)
+    if opm_model is not None:
+        instructions["OpcloudModel"] = Path(opm_model).expanduser().name
 
     def resolve_value(key: str, value):
         if isinstance(value, dict):
@@ -752,6 +766,7 @@ class OPM2PySYSAgent:
         prompt = resolve_instruction_prompt(
             self.base_json,
             project_directory=self.project_directory,
+            opm_model=model_path,
         )
         model_html = model_path.read_text(encoding="utf-8")
         params_path = self.project_directory / "Params" / "params.json"

@@ -382,7 +382,7 @@ def create_project_folder(
     if params_path.is_file():
         with params_path.open("r", encoding="utf-8") as params_file:
             params = json.load(params_file)
-        if params.get("ProjectName") in {None, "", "__Template__"}:
+        if params.get("ProjectName") != project_name:
             params["ProjectName"] = project_name
             with params_path.open("w", encoding="utf-8") as params_file:
                 json.dump(params, params_file, ensure_ascii=False, indent=4)

@@ -68,9 +68,10 @@ class ArchiveTests(unittest.TestCase):
                  patch.object(plotting.webbrowser, "open", return_value=True) as browser, \
                  patch.object(pysys.random, "randint", return_value=4):
                 pysys.demo(output_dir=directory)
-            frame = pd.read_csv(output)
+            csv_files = list(Path(directory).glob("**/*.csv"))
+            self.assertEqual(len(csv_files), 1)
+            frame = pd.read_csv(csv_files[0])
             self.assertEqual(len(frame), 4)
-            self.assertEqual(frame["SysState"].iloc[0], 5)
             self.assertLess(frame["ts"].iloc[-1], 0.4)
             self.assertGreaterEqual(frame["ts"].iloc[-1], 0.23)
             self.assertEqual(len(plot.call_args.args[0]), len(frame))
@@ -152,6 +153,239 @@ class ArchiveTests(unittest.TestCase):
         inputs = manager.get_inputs()
         self.assertEqual([entry["EnvState"] for entry in inputs["EnvState_history"]], list(range(10)))
         self.assertEqual([entry["SysState"] for entry in inputs["SysState_history"]], list(reversed(range(10))))
+ 
+
+class TrackerTests(unittest.TestCase):
+    def test_fractional_parabola_moves_instead_of_clamping(self):
+        pysys.STATE_VAR_STATES = pysys.build_state_var_states(0, 0.1, 10)
+        pysys.STATE_VAR_INT = 0.1
+        values = [
+            pysys.pattern_state(
+                "parabola",
+                step=i,
+                duration=20.0,
+                env_freq=0.5,
+                parab_a=-1,
+                parab_b=0,
+                parab_c=10,
+            )["EnvState"]
+            for i in range(0, 41, 10)
+        ]
+        self.assertEqual(values, [10.0, 9.9, 9.7, 9.4, 9.0])
+        pysys.STATE_VAR_STATES = pysys.build_state_var_states()
+        pysys.STATE_VAR_INT = 1
+
+    def test_canonical_parabola_coefficients(self):
+        start = pysys.pattern_state(
+            "parabola", step=0, duration=10.0, env_freq=1.0,
+            parab_a=1.0, parab_b=-2.0, parab_c=1.0,
+        )
+        middle = pysys.pattern_state(
+            "parabola", step=5, duration=10.0, env_freq=1.0,
+            parab_a=1.0, parab_b=-2.0, parab_c=1.0,
+        )
+        end = pysys.pattern_state(
+            "parabola", step=10, duration=10.0, env_freq=1.0,
+            parab_a=1.0, parab_b=-2.0, parab_c=1.0,
+        )
+        self.assertEqual(start["EnvState"], 1)
+        self.assertEqual(middle["EnvState"], 0)
+        self.assertEqual(end["EnvState"], 0)
+
+    def test_parabola_environment_pattern(self):
+        start = pysys.pattern_state("parabola", step=0, duration=10.0, env_freq=1.0)
+        middle = pysys.pattern_state("parabola", step=5, duration=10.0, env_freq=1.0)
+        end = pysys.pattern_state("parabola", step=10, duration=10.0, env_freq=1.0)
+        self.assertEqual(start["EnvState"], 0)
+        self.assertEqual(middle["EnvState"], 0)
+        self.assertEqual(end["EnvState"], 1)
+
+    def test_whole_parabola_environment_pattern(self):
+        start = pysys.pattern_state("wparabola", step=0, duration=10.0, env_freq=1.0)
+        middle = pysys.pattern_state("wparabola", step=5, duration=10.0, env_freq=1.0)
+        end = pysys.pattern_state("wparabola", step=10, duration=10.0, env_freq=1.0)
+        self.assertEqual(start["EnvState"], 0)
+        self.assertEqual(middle["EnvState"], 0)
+        self.assertEqual(end["EnvState"], 1)
+
+    def test_zero_state_interval_returns_accurate_float_values(self):
+        pysys.STATE_VAR_STATES = pysys.build_state_var_states(0, 0, 10)
+        pysys.STATE_VAR_INT = 0
+        state = pysys.pattern_state("sin", step=1, duration=10.0, env_freq=1.0)
+        self.assertIsInstance(state["EnvState"], float)
+        pysys.STATE_VAR_STATES = pysys.build_state_var_states()
+        pysys.STATE_VAR_INT = 1
+
+    def test_custom_state_var_range(self):
+        self.assertEqual(
+            pysys.build_state_var_states(0, 2, 10),
+            [0, 2, 4, 6, 8, 10],
+        )
+        self.assertEqual(pysys.build_state_var_states(), list(range(11)))
+
+    def test_state_mean_is_mean_of_tracker_errors(self):
+        direct = pysys.TRACKER(mode="direct")
+        direct.NAME = "Tracker_1"
+        direct.STATE_VAR = "Tracker_1_State"
+        invertor = pysys.TRACKER(mode="invert")
+        invertor.NAME = "Invertor_1"
+        invertor.STATE_VAR = "Invertor_1_State"
+        manager = pysys.SYSTEM(name="manager")
+        manager.set_inputs(
+            EnvState_history=[{"EnvState": 5, "timestamp": 100.0}],
+            Tracker_1_State_history=[{"Tracker_1_State": 6, "timestamp": 100.0}],
+            Invertor_1_State_history=[{"Invertor_1_State": 4, "timestamp": 100.0}],
+        )
+        frame, _, _ = pysys.build_history_frame(
+            manager, [direct, invertor], EnvStateVar="EnvState", env_freq=1.0, sys_freq=0.5,
+        )
+        self.assertEqual(frame["Tracker_1_Error"].tolist(), [1.0])
+        self.assertEqual(frame["Invertor_1_Error"].tolist(), [-1])
+        self.assertEqual(frame["StateMean"].tolist(), [4.5])
+
+    def test_append_history_delta_preserves_and_appends_rows(self):
+        manager = pysys.SYSTEM(name="manager")
+        manager.set_inputs(EnvState_history=[
+            {"EnvState": 4, "timestamp": 100.0},
+        ])
+        frame = pd.DataFrame()
+        frame, consumed = pysys.append_history_delta(
+            frame, manager, [], 0, "EnvState", 0.5, 1.0,
+        )
+        self.assertEqual(consumed, 1)
+        self.assertEqual(frame["EnvState"].tolist(), [4])
+
+        manager.set_inputs(EnvState_history=[
+            {"EnvState": 4, "timestamp": 100.0},
+            {"EnvState": 6, "timestamp": 101.0},
+        ])
+        frame, consumed = pysys.append_history_delta(
+            frame, manager, [], consumed, "EnvState", 0.5, 1.0,
+        )
+        self.assertEqual(consumed, 2)
+        self.assertEqual(frame["EnvState"].tolist(), [4, 6])
+
+    def test_history_frame_uses_generic_timestamp_column(self):
+        manager = pysys.SYSTEM(name="manager")
+        manager.set_inputs(EnvState_history=[
+            {"EnvState": 4, "timestamp": 100.0},
+            {"EnvState": 6, "timestamp": 100.1},
+            {"EnvState": 8, "timestamp": 100.2},
+        ])
+        frame, _, _ = pysys.build_history_frame(
+            manager, [], EnvStateVar="EnvState", env_freq=1.0, sys_freq=0.5,
+        )
+        self.assertEqual(frame["ts"].tolist(), [0.0, 0.1, 0.2])
+
+    def test_history_frame_always_adds_ts(self):
+        manager = pysys.SYSTEM(name="manager")
+        manager.set_inputs(EnvState_history=[
+            {"EnvState": 4},
+            {"EnvState": 6},
+        ])
+        frame, tracker_columns, error_columns = pysys.build_history_frame(
+            manager, [], EnvStateVar="EnvState", env_freq=1.0, sys_freq=0.5,
+        )
+        self.assertIn("ts", frame.columns)
+        self.assertEqual(frame["ts"].tolist(), [0.0, 1.0])
+        self.assertEqual(tracker_columns, [])
+        self.assertEqual(error_columns, [])
+
+    def test_environment_patterns_endpoints_and_peaks(self):
+        cases = (
+            ("ascend", 0, 0),
+            ("ascend", 10, 10),
+            ("descend", 0, 10),
+            ("descend", 10, 0),
+            ("triangle", 5, 10),
+            ("triangle", 10, 0),
+            ("rtriangle", 0, 10),
+            ("rtriangle", 5, 0),
+            ("rtriangle", 9, 10),
+            ("bell", 5, 10),
+        )
+        for pattern, step, expected in cases:
+            with self.subTest(pattern=pattern, step=step):
+                state = pysys.pattern_state(
+                    pattern, step=step, duration=10.0, env_freq=1.0
+                )
+                self.assertEqual(state["EnvState"], expected)
+
+    def test_random_environment_pattern_remains_supported(self):
+        with patch.object(pysys.random, "randint", return_value=3):
+            state = pysys.pattern_state("random", step=0)
+        self.assertEqual(state, {"EnvState": 3})
+        with patch.object(pysys.random, "randint", return_value=7):
+            state = pysys.pattern_state(None, step=0)
+        self.assertEqual(state, {"EnvState": 7})
+
+    def test_sin_and_cos_environment_patterns_vary_in_state_range(self):
+        sin_values = [
+            pysys.pattern_state("sin", step=i, duration=10.0, env_freq=1.0)["EnvState"]
+            for i in range(11)
+        ]
+        cos_values = [
+            pysys.pattern_state("cos", step=i, duration=10.0, env_freq=1.0)["EnvState"]
+            for i in range(11)
+        ]
+        self.assertGreater(max(sin_values), min(sin_values))
+        self.assertGreater(max(cos_values), min(cos_values))
+        self.assertLessEqual(max(sin_values), 10)
+        self.assertGreaterEqual(min(sin_values), 0)
+
+    def test_tracker_sampling_offset_is_bounded_by_frequency(self):
+        with patch.object(pysys.random, "uniform", return_value=0.25) as uniform:
+            offset = pysys.random_tracker_offset(0.5, 0.2, 0.8)
+        self.assertEqual(offset, 0.25)
+        uniform.assert_called_once_with(0.1, 0.4)
+
+    def test_direct_tracker_uses_environment_plus_random_noise(self):
+        environment = pysys.SYSTEM(name="Environment")
+        environment.set_inputs(EnvState=4)
+        tracker = pysys.TRACKER(mode="direct", noise_min=0.02, noise_max=0.1)
+        tracker.STATE_VAR = "TrackerState"
+        with patch.object(pysys.random, "uniform", return_value=0.075) as uniform:
+            sample = pysys.tracker_sample(environment, tracker)
+        self.assertEqual(sample, {"TrackerState": 4.075})
+        uniform.assert_called_once_with(0.02, 0.1)
+
+    def test_invert_tracker_complements_environment_without_noise(self):
+        environment = pysys.SYSTEM(name="Environment")
+        environment.set_inputs(EnvState=4)
+        tracker = pysys.TRACKER(mode="invert", noise_max=0)
+        tracker.STATE_VAR = "TrackerState"
+        self.assertEqual(pysys.tracker_sample(environment, tracker),
+                         {"TrackerState": 6})
+
+    def test_direct_tracker_noise_may_be_negative(self):
+        environment = pysys.SYSTEM(name="Environment")
+        environment.set_inputs(EnvState=4)
+        tracker = pysys.TRACKER(mode="direct", noise_min=-0.1, noise_max=-0.02)
+        tracker.STATE_VAR = "TrackerState"
+        with patch.object(pysys.random, "uniform", return_value=-0.075):
+            sample = pysys.tracker_sample(environment, tracker)
+        self.assertEqual(sample, {"TrackerState": 3.925})
+
+    def test_invertor_error_is_relative_to_complement(self):
+        tracker = pysys.TRACKER(mode="invert")
+        self.assertAlmostEqual(pysys.tracker_error(tracker, env_state=4, tracker_state=6.2), 0.2)
+
+    def test_direct_tracker_error_is_relative_to_environment(self):
+        tracker = pysys.TRACKER(mode="direct")
+        self.assertAlmostEqual(pysys.tracker_error(tracker, env_state=4, tracker_state=4.1), 0.1)
+
+    def test_random_trackers_preserves_separate_modes(self):
+        trackers = pysys.random_trackers(
+            3, frequency=0.5, noise_max=0.1,
+            modes=["direct", "invert", "direct"],
+        )
+        self.assertEqual([tracker.MODE for tracker in trackers],
+                         ["direct", "invert", "direct"])
+        self.assertEqual([tracker.NAME for tracker in trackers],
+                         ["Tracker_1", "Invertor_1", "Tracker_2"])
+        self.assertEqual([tracker.NOISE_MAX for tracker in trackers],
+                         [0.1, 0.0, 0.1])
+        self.assertTrue(all(0 <= tracker.OFFSET <= 0.5 for tracker in trackers))
 
 
 class StateHistoryPlotTests(unittest.TestCase):
@@ -161,6 +395,127 @@ class StateHistoryPlotTests(unittest.TestCase):
         previous_cwd = os.getcwd()
         os.chdir(temp.name)
         self.addCleanup(os.chdir, previous_cwd)
+
+    def test_svg_uses_responsive_root_size(self):
+        with patch.object(plotting.webbrowser, "open", return_value=True):
+            path = plotting.plot_state_history([0, 1], {"state": [1, 2]})
+        root = ET.parse(path).getroot()
+        self.assertEqual(root.attrib["width"], "100%")
+        self.assertEqual(root.attrib["height"], "100%")
+
+    def test_plot_filename_uses_timestamp_suffix(self):
+        with patch.object(plotting.webbrowser, "open", return_value=True):
+            path = plotting.plot_state_history(
+                [0, 1], {"state": [1, 2]},
+                output_dir="results", plot_name="plot",
+            )
+        stem = path.stem
+        self.assertRegex(stem, r"^plot_\d{8}T\d{12}(?:_\d+)?$")
+
+    def test_fixed_plot_name_overwrites_same_file(self):
+        with patch.object(plotting.webbrowser, "open", return_value=True) as browser:
+            first = plotting.plot_state_history(
+                [0, 1], {"state": [1, 2]},
+                output_dir="results", plot_name="run_plot", fixed_name=True,
+            )
+            second = plotting.plot_state_history(
+                [0, 2], {"state": [2, 3]},
+                output_dir="results", plot_name="run_plot", fixed_name=True,
+                open_browser=False,
+            )
+        self.assertEqual(first, second)
+        browser.assert_called_once()
+
+    def test_fixed_x_max_preserves_full_duration_scale(self):
+        with patch.object(plotting.webbrowser, "open", return_value=True):
+            path = plotting.plot_state_history(
+                [0, 2], {"state": [1, 2]},
+                x_max=10.0,
+                output_dir="results", plot_name="full_scale",
+            )
+        root = ET.parse(path).getroot()
+        ns = "{http://www.w3.org/2000/svg}"
+        labels = [node.text for node in root.iter(ns + "text")]
+        self.assertIn("10", labels)
+
+    def test_state_history_tick_count_is_bounded_for_dense_samples(self):
+        timestamps = [index * 0.1 for index in range(101)]
+        with patch.object(plotting.webbrowser, "open", return_value=True):
+            path = plotting.plot_state_history(
+                timestamps,
+                {"state": [index for index in range(101)]},
+            )
+        root = ET.parse(path).getroot()
+        ns = "{http://www.w3.org/2000/svg}"
+        ticks = [node.text for node in root.iter(ns + "text")
+                 if node.text in {str(timestamp) for timestamp in timestamps}]
+        self.assertLessEqual(len(ticks), 11)
+
+    def test_fixed_y_ticks_are_used(self):
+        with patch.object(plotting.webbrowser, "open", return_value=True):
+            path = plotting.plot_state_history(
+                [0, 1], {"state": [4, 6]}, y_ticks=list(range(11)),
+            )
+        root = ET.parse(path).getroot()
+        ns = "{http://www.w3.org/2000/svg}"
+        labels = [node.text for node in root.iter(ns + "text")]
+        for tick in range(11):
+            self.assertIn(str(tick), labels)
+
+    def test_fixed_y_ticks_ignore_error_value_range(self):
+        with patch.object(plotting.webbrowser, "open", return_value=True):
+            path = plotting.plot_state_history(
+                [0, 1], {"error": [-2.25, 3.5]}, y_ticks=list(range(11)),
+            )
+        root = ET.parse(path).getroot()
+        ns = "{http://www.w3.org/2000/svg}"
+        labels = [node.text for node in root.iter(ns + "text")]
+        for tick in range(-3, 11):
+            if tick == -3 or tick == -2 or tick == -1:
+                self.assertNotIn(str(tick), labels)
+            else:
+                self.assertIn(str(tick), labels)
+
+    def test_series_points_include_hover_value_tooltips(self):
+        with patch.object(plotting.webbrowser, "open", return_value=True):
+            path = plotting.plot_state_history(
+                [0, 1], {"temperature": [4.25, 6.5]},
+            )
+        root = ET.parse(path).getroot()
+        ns = "{http://www.w3.org/2000/svg}"
+        tooltips = [node.text for node in root.iter(ns + "title")]
+        self.assertIn("temperature at 0: 4.25", tooltips)
+        self.assertIn("temperature at 1: 6.5", tooltips)
+
+    def test_tracker_state_and_error_use_matching_hues(self):
+        with patch.object(plotting.webbrowser, "open", return_value=True):
+            path = plotting.plot_state_history(
+                [0, 1],
+                {"Tracker_1_State": [4, 5], "Tracker_1_Error": [-0.1, 0.2]},
+            )
+        root = ET.parse(path).getroot()
+        ns = "{http://www.w3.org/2000/svg}"
+        lines = [
+            node.attrib["stroke"]
+            for node in root.iter(ns + "path")
+            if node.attrib.get("fill") == "none" and node.attrib.get("stroke", "").startswith("#")
+        ]
+        self.assertGreaterEqual(len(set(lines)), 2)
+
+    def test_legend_is_vertical_in_left_tenth(self):
+        with patch.object(plotting.webbrowser, "open", return_value=True):
+            path = plotting.plot_state_history(
+                [0, 1],
+                {"A": [1, 2], "B": [2, 1], "C": [3, 2]},
+            )
+        root = ET.parse(path).getroot()
+        ns = "{http://www.w3.org/2000/svg}"
+        legend_text = [node for node in root.iter(ns + "text")
+                       if node.text in {"A", "B", "C"}]
+        positions = [float(node.attrib["x"]) for node in legend_text]
+        y_positions = [float(node.attrib["y"]) for node in legend_text]
+        self.assertTrue(all(x < 100 for x in positions))
+        self.assertTrue(y_positions[0] < y_positions[1] < y_positions[2])
 
     def test_plot_output_directories_and_unique_files(self):
         frame = pd.DataFrame({"time": [0, 1], "value": [1, 2]})
@@ -305,6 +660,39 @@ class StateHistoryPlotTests(unittest.TestCase):
                     if node.attrib.get("stroke") == "#2e7d32"
                     and node.attrib.get("fill") == "none")
         self.assertEqual(mean.attrib["d"].count("H "), 2)
+
+
+class DemoModuleTests(unittest.TestCase):
+    def test_demo_cli_parser_numeric_params(self):
+        from Demos import demo
+        params = demo.parse_cli_args([
+            "Duration=20",
+            "EnvFreq=0.5",
+            "DirectTrackers=1",
+            "Interceptors=1",
+            "SpeedMin=0.5",
+            "SpeedMax=1.5",
+            "SpeedDist=2",
+        ])
+        self.assertEqual(params["Duration"], 20.0)
+        self.assertEqual(params["EnvFreq"], 0.5)
+        self.assertEqual(params["DirectTrackers"], 1)
+        self.assertEqual(params["Interceptors"], 1)
+        self.assertEqual(params["SpeedMin"], 0.5)
+        self.assertEqual(params["SpeedMax"], 1.5)
+        self.assertEqual(params["SpeedDist"], 2.0)
+
+    def test_demo_cli_parser_omitted_tracker_counts(self):
+        from Demos import demo
+        params = demo.parse_cli_args(["DirectTrackers=1", "Interceptors=1"])
+        self.assertEqual(params["DirectTrackers"], 1)
+        self.assertEqual(params["InvertTrackers"], 0)
+        self.assertEqual(params["Interceptors"], 1)
+
+    def test_private_interception_defaults(self):
+        from Demos.Private import interception
+        self.assertEqual(interception.DEMO_DEFAULTS["Interceptors"], 1)
+        self.assertEqual(interception.DEMO_DEFAULTS["DirectTrackers"], 1)
 
 
 class SystemInputTests(unittest.TestCase):
